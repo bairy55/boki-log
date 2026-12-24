@@ -1,0 +1,11 @@
+{
+  "name": "簿記ログ",
+  "short_name": "簿記ログ",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#FAF4EC",
+  "theme_color": "#E07A5F",
+  "icons": [
+    { "src": "apple-touch-icon.png", "sizes": "180x180", "type": "image/png" }
+  ]
+}
