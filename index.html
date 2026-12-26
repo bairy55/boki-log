@@ -313,6 +313,7 @@
       transition: transform 0.12s ease, opacity 0.15s ease;
     }
     .btn:active { transform: scale(0.97); }
+    .btn:disabled { opacity: 0.6; pointer-events: none; }
     .btn-primary { background: var(--primary); color: #fff; }
     .btn-soft { background: var(--surface-soft); color: var(--text); border: 1px solid var(--border); }
     .btn-sage { background: var(--sage-bg); color: var(--sage-text); border: 1px solid transparent; }
@@ -453,7 +454,7 @@
       box-shadow: var(--shadow-sm);
     }
 
-    /* Group Card & Unit Row (Faithful to screenshot) */
+    /* Group Card & Unit Row */
     .group-card {
       background: var(--surface);
       border: 1px solid var(--border);
@@ -641,7 +642,7 @@
     }
     .wd-chip.active { background: var(--primary); color: #fff; border-color: var(--primary); }
 
-    /* Bottom Nav (Screenshot-matched 5 tabs) */
+    /* Bottom Nav */
     .bottom-nav {
       position: fixed;
       left: 50%;
@@ -779,7 +780,7 @@
         <div class="countdown-grid" id="countdown-grid"></div>
         <div class="kpi-grid" id="kpi-grid"></div>
 
-        <!-- Subject Progress (Restored favorite card) -->
+        <!-- Subject Progress -->
         <div class="card">
           <div class="card-head">
             <h2 class="card-title">科目別の進捗</h2>
@@ -929,14 +930,15 @@
             <button type="button" class="btn btn-soft" id="btn-save-gas">連携設定を保存</button>
             <button type="button" class="btn btn-soft" id="btn-ping">接続テスト</button>
           </div>
-          <button type="button" class="btn btn-primary btn-full" id="btn-sync-all" style="margin-bottom:8px;">今すぐ双方向同期</button>
-          <button type="button" class="btn btn-sage btn-full" id="btn-bulk-push" style="margin-bottom:8px;">初期単元(109項目)をシートへ一括送信</button>
+          <button type="button" class="btn btn-primary btn-full" id="btn-sync-all" style="margin-bottom:8px;">今すぐ双方向同期（マージ）</button>
+          <button type="button" class="btn btn-sage btn-full" id="btn-bulk-push" style="margin-bottom:8px;">単元をシートへ安全に追加（未登録分のみ）</button>
           <button type="button" class="btn btn-amber btn-full" id="btn-retry-queue">未送信キューを再送（<span id="queue-count">0</span>件）</button>
           <div class="status-line" id="sync-status-line">最終同期：未実施</div>
         </div>
 
         <div class="card">
           <div class="card-head"><h2 class="card-title">バックアップ＆データ管理</h2></div>
+          <button type="button" class="btn btn-soft btn-full" id="btn-restore-seed" style="margin-bottom:8px;">初期目次(109項目)の不足分を補完（進捗は保持）</button>
           <div class="row-2" style="margin-bottom:8px;">
             <button type="button" class="btn btn-soft" id="btn-export-json">JSON書き出し</button>
             <button type="button" class="btn btn-soft" id="btn-copy-json">JSONコピー</button>
@@ -1007,6 +1009,14 @@
           .replace(/"/g, '&quot;')
           .replace(/'/g, '&#39;');
       }
+      function toBool(v) {
+        return v === true || String(v).toUpperCase() === 'TRUE' || v === 1 || v === '1';
+      }
+      function toTimeMs(v) {
+        if (!v) return 0;
+        const d = new Date(String(v));
+        return isNaN(d.getTime()) ? 0 : d.getTime();
+      }
       function toDS(d) {
         return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
       }
@@ -1033,7 +1043,30 @@
         return toDS(d);
       }
       function uid(prefix) { return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`; }
-      function subjectNameOf(key) { return (SUBJECT_MAP[key] && SUBJECT_MAP[key].label) || 'その他・全体'; }
+      function subjectNameOf(key) {
+        const k = normalizeSubjectKey(key);
+        return (SUBJECT_MAP[k] && SUBJECT_MAP[k].label) || 'その他・全体';
+      }
+      function normalizeSubjectKey(s) {
+        const t = String(s || '').trim();
+        if (!t) return 'other';
+        if (/^(shobo|商会)$/i.test(t) || /商業|会計/.test(t)) return 'shobo';
+        if (/^(kobo|工原)$/i.test(t) || /工業|原価/.test(t)) return 'kobo';
+        if (/^(review)$/i.test(t) || /2・3級|２・３級|復習/.test(t)) return 'review';
+        return 'other';
+      }
+      function normalizeRescueKey(v) {
+        const t = String(v || '').trim();
+        if (t === 'ticket' || t === 'rest') return 'rest';
+        if (t === 'low') return 'low';
+        if (t === 'one_min') return 'one_min';
+        return '';
+      }
+      function remoteRescueTypeOf(v) {
+        const k = normalizeRescueKey(v);
+        if (k === 'rest') return 'ticket';
+        return k;
+      }
 
       // --- Seed Data (CPA『いちばんわかる日商簿記』完全一致 109項目) ---
       function u(id, subject, bookName, chapter, title, priority, extra) {
@@ -1044,12 +1077,14 @@
           laps: 0,
           lastStudied: '',
           weak: false,
-          memo: ''
+          memo: '',
+          sort_order: 0,
+          updated_at: ''
         }, extra || {});
       }
 
-      function buildInitialState() {
-        const units = [
+      function buildSeedUnits() {
+        const list = [
           // ■ 商業簿記・会計学（全41章）
           u('sh_01', 'shobo', '第Ⅰ部', '第1章', '簿記の全体像', 'A', { completed: false, laps: 0 }),
           u('sh_02', 'shobo', '第Ⅰ部', '第2章', '企業会計原則等', 'A', { completed: true, laps: 1, lastStudied: '2026-09-15', memo: '講義視聴完了' }),
@@ -1170,7 +1205,14 @@
           u('r2i_13', 'review', '2級（工業）', '第13章', 'ＣＶＰ分析', 'A'),
           u('r2i_14', 'review', '2級（工業）', '第14章', '本社工場会計', 'B')
         ];
+        list.forEach((it, idx) => { it.sort_order = idx + 1; });
+        return list;
+      }
 
+      const SEED_UNIT_MAP = new Map(buildSeedUnits().map(it => [it.id, it]));
+
+      function buildInitialState() {
+        const units = buildSeedUnits();
         const logs = [
           { sync_id: 'seed_20260915_shobo', date: '2026-09-15', subject: 'shobo', minutes: 30, title: '第2章 企業会計原則等 講義視聴完了', weak: false, rescue: '', memo: '', source: 'doc_seed', synced: true },
           { sync_id: 'seed_20260916_review', date: '2026-09-16', subject: 'review', minutes: 30, title: '3級「現金」・2級「現金預金」復習、銀行勘定調整表の重点整理', weak: false, rescue: '', memo: '', source: 'doc_seed', synced: true },
@@ -1216,21 +1258,253 @@
             token: '',
             lastSyncedAt: '',
             lastError: '',
-            queue: []
+            queue: [],
+            deletedUnitIds: []
           }
         };
       }
 
+      // --- Schema Normalization & Merge Helpers ---
+      function normalizeLocalUnit(raw, idxFallback) {
+        if (!raw || typeof raw !== 'object') return null;
+        const id = String(raw.id || raw.unit_id || raw.unitId || '').trim();
+        if (!id) return null;
+        const seed = SEED_UNIT_MAP.get(id);
+        const rawSubj = raw.subject || raw.subject_tab || raw.subjectTab || (seed ? seed.subject : 'shobo');
+        const completed = toBool(raw.completed !== undefined ? raw.completed : raw.done);
+        const rawLaps = raw.laps !== undefined ? Number(raw.laps) : NaN;
+        const laps = !isNaN(rawLaps) && rawLaps >= 0
+          ? rawLaps
+          : (seed && seed.laps > 0 ? seed.laps : (completed ? 1 : 0));
+        const rawOrder = Number(raw.sort_order !== undefined ? raw.sort_order : raw.order) || 0;
+        return {
+          id,
+          subject: normalizeSubjectKey(rawSubj) === 'other' ? (seed ? seed.subject : 'shobo') : normalizeSubjectKey(rawSubj),
+          bookName: String(raw.bookName || raw.book_name || raw.book || (seed ? seed.bookName : '追加テキスト')),
+          chapter: String(raw.chapter || raw.part || (seed ? seed.chapter : '')),
+          title: String(raw.title || raw.name || (seed ? seed.title : '')),
+          priority: String(raw.priority || (seed ? seed.priority : 'A')),
+          completed,
+          laps,
+          lastStudied: String(raw.lastStudied || raw.last_studied || '').slice(0, 10),
+          weak: toBool(raw.weak),
+          memo: raw.memo !== undefined && raw.memo !== null ? String(raw.memo) : '',
+          sort_order: rawOrder || (seed ? seed.sort_order : (idxFallback || 999)),
+          updated_at: String(raw.updated_at || raw.updatedAt || '')
+        };
+      }
+
+      function toRemoteUnitPayload(unit) {
+        const idx = state ? state.units.findIndex(x => x.id === unit.id) : -1;
+        return {
+          unit_id: String(unit.id || unit.unit_id || '').trim(),
+          subject_tab: normalizeSubjectKey(unit.subject || unit.subject_tab),
+          book_name: String(unit.bookName || unit.book_name || ''),
+          chapter: String(unit.chapter || ''),
+          title: String(unit.title || ''),
+          completed: toBool(unit.completed !== undefined ? unit.completed : unit.done),
+          weak: toBool(unit.weak),
+          last_studied: String(unit.lastStudied || unit.last_studied || '').slice(0, 10),
+          memo: String(unit.memo || ''),
+          sort_order: Number(unit.sort_order || (idx >= 0 ? idx + 1 : 0)) || 0,
+          updated_at: String(unit.updated_at || '')
+        };
+      }
+
+      function getPendingUnitSets(queue) {
+        const pendingSave = new Set();
+        const pendingDel = new Set();
+        (Array.isArray(queue) ? queue : []).forEach(q => {
+          if (!q || !q.data) return;
+          const uidVal = String(q.data.unit_id || q.data.id || '').trim();
+          if (!uidVal) return;
+          if (q.action === 'saveUnit') pendingSave.add(uidVal);
+          if (q.action === 'deleteUnit') pendingDel.add(uidVal);
+        });
+        return { pendingSave, pendingDel };
+      }
+
+      function mergeOneUnit(local, remote, pendingSave) {
+        const localTs = toTimeMs(local.updated_at);
+        const remoteTs = toTimeMs(remote.updated_at);
+        let preferLocal = false;
+        if (pendingSave.has(local.id)) {
+          preferLocal = true;
+        } else if (localTs > 0 && remoteTs > 0) {
+          preferLocal = localTs > remoteTs;
+        } else if (localTs > 0 && remoteTs === 0) {
+          preferLocal = true;
+        }
+
+        if (preferLocal) return Object.assign({}, local);
+
+        const normRemote = normalizeLocalUnit(remote, local.sort_order);
+        const mergedMemo = (remoteTs === 0 && localTs === 0 && !normRemote.memo && local.memo)
+          ? local.memo
+          : normRemote.memo;
+        return {
+          id: local.id,
+          subject: normRemote.subject || local.subject,
+          bookName: normRemote.bookName || local.bookName,
+          chapter: normRemote.chapter || local.chapter,
+          title: normRemote.title || local.title,
+          priority: local.priority || normRemote.priority || 'A',
+          completed: normRemote.completed,
+          laps: normRemote.completed ? Math.max(local.laps || 0, 1) : (local.laps || 0),
+          lastStudied: normRemote.lastStudied || local.lastStudied || '',
+          weak: normRemote.weak,
+          memo: mergedMemo,
+          sort_order: normRemote.sort_order || local.sort_order || 999,
+          updated_at: normRemote.updated_at || local.updated_at || ''
+        };
+      }
+
+      function mergeUnits(localUnits, remoteUnits, remoteDeletedIds, pendingQueue) {
+        const { pendingSave, pendingDel } = getPendingUnitSets(pendingQueue);
+        const deletedSet = new Set([
+          ...((state && state.sync && Array.isArray(state.sync.deletedUnitIds)) ? state.sync.deletedUnitIds : []),
+          ...(Array.isArray(remoteDeletedIds) ? remoteDeletedIds : []),
+          ...Array.from(pendingDel)
+        ].map(id => String(id).trim()).filter(Boolean));
+
+        const map = new Map();
+        (Array.isArray(localUnits) ? localUnits : []).forEach((item, idx) => {
+          const nu = normalizeLocalUnit(item, idx + 1);
+          if (!nu || deletedSet.has(nu.id)) return;
+          map.set(nu.id, nu);
+        });
+
+        (Array.isArray(remoteUnits) ? remoteUnits : []).forEach((r, idx) => {
+          const nr = normalizeLocalUnit(r, idx + 1);
+          if (!nr || deletedSet.has(nr.id)) return;
+          if (map.has(nr.id)) {
+            map.set(nr.id, mergeOneUnit(map.get(nr.id), r, pendingSave));
+          } else {
+            map.set(nr.id, nr);
+          }
+        });
+
+        const merged = Array.from(map.values()).sort((a, b) => {
+          const diff = (Number(a.sort_order) || 999) - (Number(b.sort_order) || 999);
+          return diff !== 0 ? diff : a.id.localeCompare(b.id);
+        });
+        return { units: merged, deletedUnitIds: Array.from(deletedSet) };
+      }
+
+      function normalizeRemoteLog(raw) {
+        const hasRescueType = raw && raw.rescue_type !== undefined && raw.rescue_type !== '';
+        return {
+          sync_id: String((raw && (raw.sync_id || raw.syncId || raw.id)) || uid('log')),
+          date: String((raw && raw.date) || '').slice(0, 10) || todayDS(),
+          subject: normalizeSubjectKey(raw && (raw.subject || raw.subject_tab)),
+          unit_ids: String((raw && (raw.unit_ids || raw.unitId)) || ''),
+          title: String((raw && raw.title) || '学習記録'),
+          minutes: Math.max(0, Math.round(Number(raw && raw.minutes) || 0)),
+          weak: toBool(raw && raw.weak),
+          rescue: normalizeRescueKey(hasRescueType ? raw.rescue_type : (raw && raw.rescue)),
+          memo: String((raw && raw.memo) || ''),
+          source: String((raw && raw.source) || 'sheet'),
+          notion_page_id: String((raw && raw.notion_page_id) || ''),
+          doc_synced: String((raw && raw.doc_synced) || ''),
+          updated_at: String((raw && raw.updated_at) || ''),
+          synced: raw && raw.synced !== undefined ? !!raw.synced : true
+        };
+      }
+
+      function toRemoteLogPayload(rec) {
+        return {
+          sync_id: String(rec.sync_id || uid('log')),
+          date: String(rec.date || todayDS()).slice(0, 10),
+          subject: subjectNameOf(rec.subject),
+          unit_ids: String(rec.unit_ids || rec.unitId || ''),
+          title: String(rec.title || '学習記録'),
+          minutes: Math.max(0, Math.round(Number(rec.minutes) || 0)),
+          weak: !!rec.weak,
+          rescue_type: remoteRescueTypeOf(rec.rescue),
+          memo: String(rec.memo || ''),
+          source: String(rec.source || 'app'),
+          notion_page_id: String(rec.notion_page_id || ''),
+          doc_synced: String(rec.doc_synced || 'no'),
+          updated_at: String(rec.updated_at || new Date().toISOString())
+        };
+      }
+
+      function mergeLogs(localLogs, remoteLogs, pendingQueue) {
+        const q = Array.isArray(pendingQueue) ? pendingQueue : [];
+        const pendingPushIds = new Set();
+        const pendingDeleteIds = new Set();
+        q.forEach(item => {
+          if (!item || !item.data) return;
+          const sid = String(item.data.sync_id || item.data.id || '').trim();
+          if (!sid) return;
+          if (item.action === 'pushLog') pendingPushIds.add(sid);
+          if (item.action === 'deleteLog') pendingDeleteIds.add(sid);
+        });
+
+        const localArr = Array.isArray(localLogs) ? localLogs : [];
+        const remoteArr = Array.isArray(remoteLogs) ? remoteLogs : [];
+
+        if (remoteArr.length === 0 && localArr.length > 0) {
+          return localArr.filter(l => !pendingDeleteIds.has(String(l.sync_id)));
+        }
+
+        const map = new Map();
+        remoteArr.forEach(r => {
+          const nl = normalizeRemoteLog(Object.assign({}, r, { synced: true }));
+          if (pendingDeleteIds.has(nl.sync_id)) return;
+          map.set(nl.sync_id, nl);
+        });
+
+        localArr.forEach(l => {
+          const id = String(l.sync_id || '');
+          if (!id || pendingDeleteIds.has(id)) return;
+          const isPending = l.synced === false || pendingPushIds.has(id);
+          if (isPending) {
+            if (!map.has(id)) {
+              map.set(id, l);
+            } else {
+              const lTs = toTimeMs(l.updated_at);
+              const rTs = toTimeMs(map.get(id).updated_at);
+              if (lTs >= rTs || pendingPushIds.has(id)) {
+                map.set(id, l);
+              }
+            }
+          }
+        });
+
+        return Array.from(map.values());
+      }
+
+      function backfillMissingSeedUnits(currentUnits, deletedIds) {
+        const deletedSet = new Set((deletedIds || []).map(id => String(id).trim()));
+        const existingMap = new Map(currentUnits.map(it => [it.id, it]));
+        let added = 0;
+        buildSeedUnits().forEach(seed => {
+          if (!existingMap.has(seed.id) && !deletedSet.has(seed.id)) {
+            existingMap.set(seed.id, seed);
+            added++;
+          }
+        });
+        const next = Array.from(existingMap.values()).sort((a, b) => {
+          const diff = (Number(a.sort_order) || 999) - (Number(b.sort_order) || 999);
+          return diff !== 0 ? diff : a.id.localeCompare(b.id);
+        });
+        return { units: next, added };
+      }
+
       // --- State ---
-      let state = loadState();
+      let state = null;
       let activeTab = 'home';
       let hmEndMonday = weekStartMonday(todayDS());
       let selectedHmDate = '';
+      let isSyncing = false;
       const tabFilter = {
         shobo: { status: 'all', book: 'all', collapsed: {} },
         kobo: { status: 'all', book: 'all', collapsed: {} },
         review: { status: 'all', book: 'all', collapsed: {} }
       };
+
+      state = loadState();
 
       function loadState() {
         try {
@@ -1238,8 +1512,30 @@
           if (raw) {
             const p = JSON.parse(raw);
             if (p && Array.isArray(p.units) && Array.isArray(p.logs) && p.settings) {
-              p.sync = Object.assign({ gasUrl: '', token: '', lastSyncedAt: '', lastError: '', queue: [] }, p.sync || {});
+              p.sync = Object.assign({
+                gasUrl: '', token: '', lastSyncedAt: '', lastError: '', queue: [], deletedUnitIds: []
+              }, p.sync || {});
               if (!Array.isArray(p.sync.queue)) p.sync.queue = [];
+              if (!Array.isArray(p.sync.deletedUnitIds)) p.sync.deletedUnitIds = [];
+
+              // 旧バージョンのsyncAllでシート形式に上書きされていたデータを自動検知・修復
+              const detectedLegacy = p.units.some(it => it && !it.subject && (it.subject_tab || it.unit_id));
+              let normalizedUnits = p.units
+                .map((it, idx) => normalizeLocalUnit(it, idx + 1))
+                .filter(Boolean);
+              let repaired = detectedLegacy;
+
+              if (detectedLegacy || (normalizedUnits.length === 0 && p.sync.deletedUnitIds.length === 0)) {
+                const res = backfillMissingSeedUnits(normalizedUnits, p.sync.deletedUnitIds);
+                normalizedUnits = res.units;
+                if (res.added > 0) repaired = true;
+              }
+              p.units = normalizedUnits;
+              p.logs = p.logs.map(l => normalizeRemoteLog(l));
+
+              if (repaired) {
+                saveState(p);
+              }
               return p;
             }
           }
@@ -1248,6 +1544,7 @@
         saveState(init);
         return init;
       }
+
       function saveState(next) {
         try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next || state)); } catch (e) {}
       }
@@ -1308,11 +1605,18 @@
       function hasGas() { return !!(state.sync.gasUrl && state.sync.gasUrl.trim()); }
       async function callGas(action, data) {
         if (!hasGas()) throw new Error('GAS URLが未設定です');
+        const payloadData = (data && typeof data === 'object' && !Array.isArray(data)) ? data : {};
+        // トップレベルと data の両方に配置し、Code.gs の読み取り形式ズレを防止
+        const payload = Object.assign({}, payloadData, {
+          token: state.sync.token || '',
+          action,
+          data: payloadData
+        });
         const res = await fetch(state.sync.gasUrl.trim(), {
           method: 'POST',
           headers: { 'Content-Type': 'text/plain;charset=utf-8' },
           redirect: 'follow',
-          body: JSON.stringify({ token: state.sync.token || '', action, data: data || {} })
+          body: JSON.stringify(payload)
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const json = await res.json();
@@ -1324,17 +1628,30 @@
         saveState();
         updateSyncBadge();
       }
-      async function pushOrQueue(action, data) {
-        if (!hasGas()) return;
+      async function pushOrQueue(action, data, options) {
+        if (!hasGas()) return false;
+        const opts = options || {};
         try {
           await callGas(action, data);
           state.sync.lastSyncedAt = new Date().toISOString();
           state.sync.lastError = '';
+          if (action === 'pushLog' && data && data.sync_id) {
+            const target = state.logs.find(l => l.sync_id === data.sync_id);
+            if (target) target.synced = true;
+          }
           saveState();
           updateSyncBadge();
+          if (opts.rerenderHome && activeTab === 'home') renderRecentLogs();
+          return true;
         } catch (err) {
           state.sync.lastError = err.message || String(err);
+          if (action === 'pushLog' && data && data.sync_id) {
+            const target = state.logs.find(l => l.sync_id === data.sync_id);
+            if (target) target.synced = false;
+          }
           enqueue(action, data);
+          if (opts.rerenderHome && activeTab === 'home') renderRecentLogs();
+          return false;
         }
       }
       async function flushQueue() {
@@ -1342,14 +1659,33 @@
         const remain = [];
         let sent = 0;
         for (const q of state.sync.queue) {
-          try { await callGas(q.action, q.data); sent++; }
-          catch (e) { remain.push(q); }
+          try {
+            let sendData = q.data || {};
+            if (q.action === 'saveUnit' && !sendData.unit_id) {
+              const nu = normalizeLocalUnit(sendData);
+              if (nu) sendData = toRemoteUnitPayload(nu);
+            } else if (q.action === 'pushLog' && !sendData.rescue_type && sendData.rescue) {
+              sendData = toRemoteLogPayload(sendData);
+            }
+            await callGas(q.action, sendData);
+            if (q.action === 'pushLog' && sendData.sync_id) {
+              const target = state.logs.find(l => l.sync_id === sendData.sync_id);
+              if (target) target.synced = true;
+            }
+            sent++;
+          } catch (e) {
+            remain.push(q);
+          }
         }
         state.sync.queue = remain;
         if (remain.length === 0) { state.sync.lastSyncedAt = new Date().toISOString(); state.sync.lastError = ''; }
         saveState();
         updateSyncBadge();
         return { sent, left: remain.length };
+      }
+      function updateBulkPushLabel() {
+        const bp = document.getElementById('btn-bulk-push');
+        if (bp) bp.textContent = `単元(${state.units.length}項目)をシートへ安全に追加（未登録分のみ）`;
       }
       function updateSyncBadge() {
         const pill = document.getElementById('header-sync-btn');
@@ -1361,6 +1697,9 @@
         if (qCount) qCount.textContent = qLen;
         if (!hasGas()) {
           lbl.textContent = '未設定';
+        } else if (isSyncing) {
+          pill.classList.add('warn');
+          lbl.textContent = '同期中…';
         } else if (qLen > 0) {
           pill.classList.add('warn');
           lbl.textContent = `未送信${qLen}件`;
@@ -1376,6 +1715,7 @@
             ? `エラー：${state.sync.lastError}`
             : (state.sync.lastSyncedAt ? `最終同期：${new Date(state.sync.lastSyncedAt).toLocaleString('ja-JP')}` : '最終同期：未実施');
         }
+        updateBulkPushLabel();
       }
 
       // --- Goal & Heatmap ---
@@ -1598,7 +1938,7 @@
         });
       }
 
-      // --- Tab 2/3/4 Checklist (Faithful to screenshot) ---
+      // --- Tab 2/3/4 Checklist ---
       function renderSubjectTab(subj) {
         const container = document.getElementById(`view-${subj}`);
         const f = tabFilter[subj];
@@ -1709,23 +2049,26 @@
             if (!item.laps || item.laps === 0) item.laps = 1;
             item.lastStudied = todayDS();
           }
+          item.updated_at = new Date().toISOString();
           saveState();
           renderSubjectTab(subj);
           showToast(item.completed ? `「${item.title}」を完了` : `未完了に戻しました`, '元に戻す', async () => {
             Object.assign(item, prev);
+            item.updated_at = new Date().toISOString();
             saveState();
             renderSubjectTab(subj);
-            await pushOrQueue('saveUnit', item);
+            await pushOrQueue('saveUnit', toRemoteUnitPayload(item));
           });
-          await pushOrQueue('saveUnit', item);
+          await pushOrQueue('saveUnit', toRemoteUnitPayload(item));
         }));
         container.querySelectorAll('[data-toggle-weak]').forEach(b => b.addEventListener('click', async () => {
           const item = state.units.find(x => x.id === b.dataset.toggleWeak);
           if (!item) return;
           item.weak = !item.weak;
+          item.updated_at = new Date().toISOString();
           saveState();
           renderSubjectTab(subj);
-          await pushOrQueue('saveUnit', item);
+          await pushOrQueue('saveUnit', toRemoteUnitPayload(item));
         }));
         container.querySelectorAll('[data-edit-unit]').forEach(b => b.addEventListener('click', () => {
           const item = state.units.find(x => x.id === b.dataset.editUnit);
@@ -1741,7 +2084,7 @@
           sync_id: uid('log'),
           date: todayDS(),
           subject: 'shobo',
-          unitId: '',
+          unit_ids: '',
           title: '',
           minutes: 30,
           weak: false,
@@ -1798,12 +2141,16 @@
             sync_id: p.sync_id,
             date: document.getElementById('lm-date').value || todayDS(),
             subject: document.getElementById('lm-subj').value,
+            unit_ids: p.unit_ids || p.unitId || '',
             minutes: Math.max(0, Number(document.getElementById('lm-min').value) || 0),
             title: document.getElementById('lm-title').value.trim() || '学習記録',
             weak: document.getElementById('lm-weak').checked,
             rescue: p.rescue || '',
             memo: document.getElementById('lm-memo').value.trim(),
             source: p.source || 'app',
+            notion_page_id: p.notion_page_id || '',
+            doc_synced: p.doc_synced || 'no',
+            updated_at: new Date().toISOString(),
             synced: !hasGas()
           };
           const i = state.logs.findIndex(x => x.sync_id === rec.sync_id);
@@ -1812,7 +2159,7 @@
           closeModal();
           renderHome();
           showToast('学習を記録しました');
-          await pushOrQueue('pushLog', rec);
+          await pushOrQueue('pushLog', toRemoteLogPayload(rec), { rerenderHome: true });
         });
         const del = document.getElementById('lm-del');
         if (del) {
@@ -1830,6 +2177,7 @@
       // --- Unit Modal ---
       function openUnitModal(existing, subj) {
         const isEdit = !!existing;
+        const maxOrder = state.units.reduce((m, it) => Math.max(m, Number(it.sort_order) || 0), 0);
         const x = existing || {
           id: uid('u'),
           subject: subj,
@@ -1841,7 +2189,9 @@
           laps: 0,
           lastStudied: '',
           weak: false,
-          memo: ''
+          memo: '',
+          sort_order: maxOrder + 1,
+          updated_at: ''
         };
         const existingBooks = [...new Set(state.units.filter(it => it.subject === x.subject).map(it => it.bookName))];
         let curLaps = Number(x.laps) || 0;
@@ -1923,32 +2273,42 @@
             laps: curLaps,
             lastStudied: document.getElementById('um-last').value,
             weak: document.getElementById('um-weak').checked,
-            memo: document.getElementById('um-memo').value.trim()
+            memo: document.getElementById('um-memo').value.trim(),
+            sort_order: isEdit ? (Number(x.sort_order) || maxOrder + 1) : (maxOrder + 1),
+            updated_at: new Date().toISOString()
           };
           const i = state.units.findIndex(it => it.id === rec.id);
           if (i >= 0) state.units[i] = rec; else state.units.push(rec);
+          if (state.sync.deletedUnitIds.includes(rec.id)) {
+            state.sync.deletedUnitIds = state.sync.deletedUnitIds.filter(id => id !== rec.id);
+          }
           saveState();
           closeModal();
           renderSubjectTab(rec.subject);
+          updateBulkPushLabel();
           showToast(isEdit ? '単元を更新しました' : '単元を追加しました');
-          await pushOrQueue('saveUnit', rec);
+          await pushOrQueue('saveUnit', toRemoteUnitPayload(rec));
         });
         const logBtn = document.getElementById('um-log');
         if (logBtn) {
           logBtn.addEventListener('click', () => {
             closeModal();
-            openLogModal(null, { subject: x.subject, title: `${x.chapter} ${x.title}`.trim(), weak: x.weak });
+            openLogModal(null, { subject: x.subject, unit_ids: x.id, title: `${x.chapter} ${x.title}`.trim(), weak: x.weak });
           });
         }
         const delBtn = document.getElementById('um-del');
         if (delBtn) {
           delBtn.addEventListener('click', async () => {
             state.units = state.units.filter(it => it.id !== x.id);
+            if (!state.sync.deletedUnitIds.includes(x.id)) {
+              state.sync.deletedUnitIds.push(x.id);
+            }
             saveState();
             closeModal();
             renderSubjectTab(x.subject);
+            updateBulkPushLabel();
             showToast('単元を削除しました');
-            await pushOrQueue('deleteUnit', { id: x.id });
+            await pushOrQueue('deleteUnit', { id: x.id, unit_id: x.id });
           });
         }
       }
@@ -1963,12 +2323,16 @@
           sync_id: uid('log'),
           date: todayDS(),
           subject: 'other',
+          unit_ids: '',
           minutes,
           title,
           weak: false,
           rescue: type,
           memo: '',
           source: 'app',
+          notion_page_id: '',
+          doc_synced: 'no',
+          updated_at: new Date().toISOString(),
           synced: !hasGas()
         };
         state.logs.push(rec);
@@ -1980,7 +2344,7 @@
           renderHome();
           await pushOrQueue('deleteLog', { sync_id: rec.sync_id });
         });
-        await pushOrQueue('pushLog', rec);
+        await pushOrQueue('pushLog', toRemoteLogPayload(rec), { rerenderHome: true });
       }
 
       // --- Settings ---
@@ -2022,24 +2386,42 @@
         applyTheme(state.settings.theme);
         if (activeTab === 'settings') renderSettings();
       });
+
       document.getElementById('header-sync-btn').addEventListener('click', async () => {
         if (!hasGas()) { switchTab('settings'); return; }
+        if (isSyncing) return;
+        isSyncing = true;
+        updateSyncBadge();
         try {
           await flushQueue();
-          const res = await callGas('syncAll', {});
-          if (Array.isArray(res.logs)) state.logs = res.logs;
-          if (Array.isArray(res.units) && res.units.length > 0) state.units = res.units;
+          const res = await callGas('syncAll', {
+            units: state.units.map(toRemoteUnitPayload)
+          });
+
+          if (Array.isArray(res.logs)) {
+            state.logs = mergeLogs(state.logs, res.logs, state.sync.queue);
+          }
+          if (Array.isArray(res.units)) {
+            const merged = mergeUnits(state.units, res.units, res.deletedUnitIds || [], state.sync.queue);
+            state.units = merged.units;
+            state.sync.deletedUnitIds = merged.deletedUnitIds;
+          } else if (Array.isArray(res.deletedUnitIds)) {
+            state.sync.deletedUnitIds = Array.from(new Set([...state.sync.deletedUnitIds, ...res.deletedUnitIds]));
+          }
+
           state.sync.lastSyncedAt = new Date().toISOString();
           state.sync.lastError = '';
           saveState();
-          updateSyncBadge();
-          if (activeTab === 'home') renderHome(); else if (activeTab !== 'settings') renderSubjectTab(activeTab);
-          showToast('双方向同期が完了しました');
+          if (activeTab === 'home') renderHome();
+          else if (activeTab !== 'settings') renderSubjectTab(activeTab);
+          showToast(`双方向同期が完了（単元 ${state.units.length}項目）`);
         } catch (e) {
           state.sync.lastError = e.message || String(e);
           saveState();
-          updateSyncBadge();
           showToast(`同期エラー: ${state.sync.lastError}`);
+        } finally {
+          isSyncing = false;
+          updateSyncBadge();
         }
       });
 
@@ -2098,19 +2480,47 @@
       document.getElementById('btn-sync-all').addEventListener('click', () => document.getElementById('header-sync-btn').click());
       document.getElementById('btn-bulk-push').addEventListener('click', async () => {
         if (!hasGas()) { showToast('先にGAS URLを保存してください'); return; }
+        const btn = document.getElementById('btn-bulk-push');
+        btn.disabled = true;
         try {
-          await callGas('bulkPushUnits', { units: state.units });
+          const res = await callGas('bulkPushUnits', {
+            onlyMissing: true,
+            preserveProgress: true,
+            units: state.units.map(toRemoteUnitPayload)
+          });
+          if (Array.isArray(res.units)) {
+            const merged = mergeUnits(state.units, res.units, res.deletedUnitIds || [], state.sync.queue);
+            state.units = merged.units;
+            state.sync.deletedUnitIds = merged.deletedUnitIds;
+          }
           state.sync.lastSyncedAt = new Date().toISOString();
+          state.sync.lastError = '';
           saveState();
           updateSyncBadge();
-          showToast(`単元(${state.units.length}項目)を送信しました`);
+          const addedMsg = (res.result && typeof res.result.added === 'number')
+            ? `（新規 ${res.result.added}件／既存保護 ${res.result.skipped || 0}件）`
+            : '';
+          showToast(`単元送信完了${addedMsg}`);
         } catch (e) {
           showToast(`送信エラー: ${e.message}`);
+        } finally {
+          btn.disabled = false;
         }
       });
       document.getElementById('btn-retry-queue').addEventListener('click', async () => {
         const r = await flushQueue();
+        if (activeTab === 'home') renderRecentLogs();
         showToast(r.sent > 0 ? `${r.sent}件再送しました（残${r.left}件）` : `再送対象または成功なし（残${r.left}件）`);
+      });
+
+      document.getElementById('btn-restore-seed').addEventListener('click', () => {
+        const res = backfillMissingSeedUnits(state.units, state.sync.deletedUnitIds);
+        state.units = res.units;
+        saveState();
+        updateBulkPushLabel();
+        if (activeTab === 'home') renderHome();
+        else if (activeTab !== 'settings') renderSubjectTab(activeTab);
+        showToast(res.added > 0 ? `不足していた初期単元 ${res.added}項目を補完しました` : 'すべての初期単元は揃っています');
       });
 
       document.getElementById('btn-export-json').addEventListener('click', () => {
@@ -2138,7 +2548,14 @@
           try {
             const p = JSON.parse(reader.result);
             if (!p || !Array.isArray(p.units) || !Array.isArray(p.logs)) { showToast('形式が正しくありません'); return; }
-            state = p;
+            const base = buildInitialState();
+            const delIds = (p.sync && Array.isArray(p.sync.deletedUnitIds)) ? p.sync.deletedUnitIds : [];
+            state = {
+              units: p.units.map((it, idx) => normalizeLocalUnit(it, idx + 1)).filter(Boolean),
+              logs: p.logs.map(l => normalizeRemoteLog(Object.assign({}, l, { synced: l.synced !== undefined ? !!l.synced : true }))),
+              settings: Object.assign(base.settings, p.settings || {}),
+              sync: Object.assign({ gasUrl: '', token: '', lastSyncedAt: '', lastError: '', queue: [], deletedUnitIds: [] }, p.sync || {}, { deletedUnitIds: delIds })
+            };
             saveState();
             applyTheme(state.settings.theme);
             renderHome();
