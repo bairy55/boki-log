@@ -741,7 +741,7 @@
     [data-theme="dark"] .toast-undo { color: #c45d42; }
 
     .empty-msg { padding: 24px 12px; text-align: center; color: var(--text-muted); font-size: 13px; }
-    .status-line { font-size: 11.5px; color: var(--text-muted); background: var(--surface-soft); border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; margin-top: 8px; }
+    .status-line { font-size: 11.5px; color: var(--text-muted); background: var(--surface-soft); border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; margin-top: 8px; word-break: break-word; }
   </style>
 </head>
 <body>
@@ -1258,6 +1258,7 @@
             token: '',
             lastSyncedAt: '',
             lastError: '',
+            notionError: '',
             queue: [],
             deletedUnitIds: []
           }
@@ -1407,6 +1408,7 @@
           notion_page_id: String((raw && raw.notion_page_id) || ''),
           doc_synced: String((raw && raw.doc_synced) || ''),
           updated_at: String((raw && raw.updated_at) || ''),
+          notionError: String((raw && raw.notionError) || ''),
           synced: raw && raw.synced !== undefined ? !!raw.synced : true
         };
       }
@@ -1448,10 +1450,12 @@
           return localArr.filter(l => !pendingDeleteIds.has(String(l.sync_id)));
         }
 
+        const prevErrMap = new Map(localArr.map(l => [String(l.sync_id || ''), l.notionError || '']));
         const map = new Map();
         remoteArr.forEach(r => {
           const nl = normalizeRemoteLog(Object.assign({}, r, { synced: true }));
           if (pendingDeleteIds.has(nl.sync_id)) return;
+          nl.notionError = nl.notion_page_id ? '' : (prevErrMap.get(nl.sync_id) || '');
           map.set(nl.sync_id, nl);
         });
 
@@ -1513,7 +1517,7 @@
             const p = JSON.parse(raw);
             if (p && Array.isArray(p.units) && Array.isArray(p.logs) && p.settings) {
               p.sync = Object.assign({
-                gasUrl: '', token: '', lastSyncedAt: '', lastError: '', queue: [], deletedUnitIds: []
+                gasUrl: '', token: '', lastSyncedAt: '', lastError: '', notionError: '', queue: [], deletedUnitIds: []
               }, p.sync || {});
               if (!Array.isArray(p.sync.queue)) p.sync.queue = [];
               if (!Array.isArray(p.sync.deletedUnitIds)) p.sync.deletedUnitIds = [];
@@ -1583,7 +1587,8 @@
           el.appendChild(btn);
         }
         wrap.appendChild(el);
-        setTimeout(() => { el.style.opacity = '0'; el.style.transition = 'opacity 0.2s'; setTimeout(() => el.remove(), 220); }, undoLabel ? 4200 : 2500);
+        const duration = undoLabel ? 4200 : (/エラー|失敗|未反映/.test(String(msg)) ? 5500 : 2500);
+        setTimeout(() => { el.style.opacity = '0'; el.style.transition = 'opacity 0.2s'; setTimeout(() => el.remove(), 220); }, duration);
       }
 
       // --- Modal ---
@@ -1632,16 +1637,25 @@
         if (!hasGas()) return false;
         const opts = options || {};
         try {
-          await callGas(action, data);
+          const res = await callGas(action, data);
           state.sync.lastSyncedAt = new Date().toISOString();
           state.sync.lastError = '';
           if (action === 'pushLog' && data && data.sync_id) {
             const target = state.logs.find(l => l.sync_id === data.sync_id);
-            if (target) target.synced = true;
+            if (target) {
+              target.synced = true;
+              if (res && res.log && res.log.notion_page_id) target.notion_page_id = res.log.notion_page_id;
+              if (res && res.log && res.log.doc_synced) target.doc_synced = res.log.doc_synced;
+              target.notionError = (res && res.notionError) ? String(res.notionError) : '';
+            }
+            state.sync.notionError = (res && res.notionError) ? String(res.notionError) : '';
           }
           saveState();
           updateSyncBadge();
           if (opts.rerenderHome && activeTab === 'home') renderRecentLogs();
+          if (res && res.notionError) {
+            showToast('シート保存済／' + res.notionError);
+          }
           return true;
         } catch (err) {
           state.sync.lastError = err.message || String(err);
@@ -1658,6 +1672,8 @@
         if (!hasGas() || state.sync.queue.length === 0) return { sent: 0, left: 0 };
         const remain = [];
         let sent = 0;
+        let sawPushLog = false;
+        let latestNotionErr = '';
         for (const q of state.sync.queue) {
           try {
             let sendData = q.data || {};
@@ -1667,10 +1683,17 @@
             } else if (q.action === 'pushLog' && !sendData.rescue_type && sendData.rescue) {
               sendData = toRemoteLogPayload(sendData);
             }
-            await callGas(q.action, sendData);
+            const res = await callGas(q.action, sendData);
             if (q.action === 'pushLog' && sendData.sync_id) {
+              sawPushLog = true;
               const target = state.logs.find(l => l.sync_id === sendData.sync_id);
-              if (target) target.synced = true;
+              if (target) {
+                target.synced = true;
+                if (res && res.log && res.log.notion_page_id) target.notion_page_id = res.log.notion_page_id;
+                if (res && res.log && res.log.doc_synced) target.doc_synced = res.log.doc_synced;
+                target.notionError = (res && res.notionError) ? String(res.notionError) : '';
+              }
+              if (res && res.notionError) latestNotionErr = String(res.notionError);
             }
             sent++;
           } catch (e) {
@@ -1678,6 +1701,7 @@
           }
         }
         state.sync.queue = remain;
+        if (sawPushLog) state.sync.notionError = latestNotionErr;
         if (remain.length === 0) { state.sync.lastSyncedAt = new Date().toISOString(); state.sync.lastError = ''; }
         saveState();
         updateSyncBadge();
@@ -1706,14 +1730,19 @@
         } else if (state.sync.lastError) {
           pill.classList.add('err');
           lbl.textContent = 'エラー';
+        } else if (state.sync.notionError) {
+          pill.classList.add('err');
+          lbl.textContent = 'Notionエラー';
         } else {
           pill.classList.add('ok');
           lbl.textContent = '同期済み';
         }
         if (line) {
           line.textContent = state.sync.lastError
-            ? `エラー：${state.sync.lastError}`
-            : (state.sync.lastSyncedAt ? `最終同期：${new Date(state.sync.lastSyncedAt).toLocaleString('ja-JP')}` : '最終同期：未実施');
+            ? `通信エラー：${state.sync.lastError}`
+            : (state.sync.notionError
+              ? `Notionエラー：${state.sync.notionError}`
+              : (state.sync.lastSyncedAt ? `最終同期：${new Date(state.sync.lastSyncedAt).toLocaleString('ja-JP')}` : '最終同期：未実施'));
         }
         updateBulkPushLabel();
       }
@@ -1922,9 +1951,15 @@
                   ${l.weak ? '<span class="badge badge-A">苦手</span>' : ''}
                   ${l.rescue === 'rest' ? '<span class="badge badge-lap">休養</span>' : ''}
                   ${l.rescue === 'low' || l.rescue === 'one_min' ? '<span class="badge badge-B">救済</span>' : ''}
+                  ${l.notionError
+                    ? '<span class="badge badge-A">Notionエラー</span>'
+                    : (l.synced !== false && !l.notion_page_id && l.source === 'app'
+                      ? '<span class="badge badge-B">Notion未反映</span>'
+                      : '')}
                   <span class="tiny muted">${l.synced === false ? '●未送信' : '●同期済'}</span>
                 </div>
                 <div class="log-title">${esc(l.title)}</div>
+                ${l.notionError ? `<div class="tiny" style="color:var(--flag-color);margin-top:3px;">${esc(l.notionError)}</div>` : ''}
               </button>
               <div class="log-min tabular ${l.rescue === 'rest' ? 'rest' : ''}">${Number(l.minutes) || 0}分</div>
             </div>
@@ -2091,6 +2126,7 @@
           rescue: '',
           memo: '',
           source: 'app',
+          notionError: '',
           synced: !hasGas()
         }, prefill || {});
 
@@ -2099,6 +2135,11 @@
             <h3 class="modal-title">${isEdit ? '学習記録を編集' : '学習を記録'}</h3>
             <button type="button" class="icon-btn" id="m-close">✕</button>
           </div>
+          ${isEdit && (p.notionError || (p.synced !== false && !p.notion_page_id && p.source === 'app'))
+            ? `<div class="status-line" style="color:var(--flag-color);background:var(--flag-bg);border-color:transparent;margin:0 0 10px;">
+                 ${esc(p.notionError || 'Notionへ未反映の状態です。')} 下の「保存」を押すと再送できます。
+               </div>`
+            : ''}
           <div class="row-2">
             <div class="field">
               <label for="lm-date">日付</label>
@@ -2151,6 +2192,7 @@
             notion_page_id: p.notion_page_id || '',
             doc_synced: p.doc_synced || 'no',
             updated_at: new Date().toISOString(),
+            notionError: '',
             synced: !hasGas()
           };
           const i = state.logs.findIndex(x => x.sync_id === rec.sync_id);
@@ -2333,6 +2375,7 @@
           notion_page_id: '',
           doc_synced: 'no',
           updated_at: new Date().toISOString(),
+          notionError: '',
           synced: !hasGas()
         };
         state.logs.push(rec);
@@ -2409,12 +2452,17 @@
             state.sync.deletedUnitIds = Array.from(new Set([...state.sync.deletedUnitIds, ...res.deletedUnitIds]));
           }
 
+          state.sync.notionError = res.notionError ? String(res.notionError) : '';
           state.sync.lastSyncedAt = new Date().toISOString();
           state.sync.lastError = '';
           saveState();
           if (activeTab === 'home') renderHome();
           else if (activeTab !== 'settings') renderSubjectTab(activeTab);
-          showToast(`双方向同期が完了（単元 ${state.units.length}項目）`);
+          if (state.sync.notionError) {
+            showToast('同期完了（※Notionエラーあり：設定タブを確認）');
+          } else {
+            showToast(`双方向同期が完了（単元 ${state.units.length}項目）`);
+          }
         } catch (e) {
           state.sync.lastError = e.message || String(e);
           saveState();
@@ -2510,7 +2558,11 @@
       document.getElementById('btn-retry-queue').addEventListener('click', async () => {
         const r = await flushQueue();
         if (activeTab === 'home') renderRecentLogs();
-        showToast(r.sent > 0 ? `${r.sent}件再送しました（残${r.left}件）` : `再送対象または成功なし（残${r.left}件）`);
+        showToast(
+          r.sent > 0
+            ? `${r.sent}件再送しました（残${r.left}件）${state.sync.notionError ? '／Notionエラーあり' : ''}`
+            : `再送対象または成功なし（残${r.left}件）`
+        );
       });
 
       document.getElementById('btn-restore-seed').addEventListener('click', () => {
@@ -2554,7 +2606,7 @@
               units: p.units.map((it, idx) => normalizeLocalUnit(it, idx + 1)).filter(Boolean),
               logs: p.logs.map(l => normalizeRemoteLog(Object.assign({}, l, { synced: l.synced !== undefined ? !!l.synced : true }))),
               settings: Object.assign(base.settings, p.settings || {}),
-              sync: Object.assign({ gasUrl: '', token: '', lastSyncedAt: '', lastError: '', queue: [], deletedUnitIds: [] }, p.sync || {}, { deletedUnitIds: delIds })
+              sync: Object.assign({ gasUrl: '', token: '', lastSyncedAt: '', lastError: '', notionError: '', queue: [], deletedUnitIds: [] }, p.sync || {}, { deletedUnitIds: delIds })
             };
             saveState();
             applyTheme(state.settings.theme);
